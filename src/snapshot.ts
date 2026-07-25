@@ -78,10 +78,91 @@ export async function captureSnapshot(udid: string, opts: { allowDegenerate?: bo
     const out = await runIdb(["ui", "describe-all", "--udid", udid, "--nested"]);
     const tree = JSON.parse(out) as AXElement[];
     snap = buildSnapshot(udid, tree);
-    if (opts.allowDegenerate || !isDegenerate(snap)) return snap;
+    if (opts.allowDegenerate || !isDegenerate(snap)) {
+      // allowDegenerate is the fast/polling path (await_quiescent) — skip probe backfill there.
+      if (!opts.allowDegenerate && (await backfillCollapsedBars(udid, tree))) {
+        snap = buildSnapshot(udid, tree);
+      }
+      return snap;
+    }
     if (i < retries) await new Promise((r) => setTimeout(r, delay));
   }
   return snap!;
+}
+
+// iOS 26 SwiftUI bug: a nav bar whose toolbar has trailing/principal items is reported by
+// `describe-all` as a single childless AXGroup — its buttons vanish from the tree even though
+// `describe-point` still resolves them (leading-only bars are unaffected). Recover them by
+// probing points across any childless top-bar-shaped group and grafting the hits back in as
+// children. ponytail: top-of-screen bars only; extend the band check if bottom toolbars collapse too.
+const BAR_PROBE_STEP = 20; // narrowest observed bar button is 20pt wide
+
+function isCollapsedBar(el: AXElement): boolean {
+  return (
+    el.role === "AXGroup" &&
+    (!el.children || el.children.length === 0) &&
+    el.frame.width >= 200 &&
+    el.frame.height >= 20 &&
+    el.frame.height <= 150 &&
+    el.frame.y >= 0 &&
+    el.frame.y <= 150
+  );
+}
+
+function frameKey(el: AXElement): string {
+  const f = el.frame;
+  return `${el.role}|${Math.round(f.x)},${Math.round(f.y)},${Math.round(f.width)},${Math.round(f.height)}`;
+}
+
+async function describePoint(udid: string, x: number, y: number): Promise<AXElement | null> {
+  try {
+    const out = await runIdb(["ui", "describe-point", "--udid", udid, String(Math.round(x)), String(Math.round(y))]);
+    return JSON.parse(out) as AXElement;
+  } catch {
+    return null;
+  }
+}
+
+async function backfillCollapsedBars(udid: string, roots: AXElement[]): Promise<boolean> {
+  const seen = new Set<string>();
+  const bars: AXElement[] = [];
+  const collect = (el: AXElement) => {
+    seen.add(frameKey(el));
+    if (isCollapsedBar(el)) bars.push(el);
+    for (const c of el.children ?? []) collect(c);
+  };
+  for (const r of roots) collect(r);
+  if (bars.length === 0) return false;
+
+  let added = false;
+  for (const bar of bars) {
+    const y = bar.frame.y + bar.frame.height / 2;
+    const xs: number[] = [];
+    for (let x = bar.frame.x + 6; x <= bar.frame.x + bar.frame.width - 6; x += BAR_PROBE_STEP) xs.push(x);
+    const kids: AXElement[] = [];
+    const CHUNK = 8; // ponytail: chunked subprocess fan-out; batch via companion gRPC if this gets hot
+    for (let i = 0; i < xs.length; i += CHUNK) {
+      const batch = await Promise.all(xs.slice(i, i + CHUNK).map((x) => describePoint(udid, x, y)));
+      for (const el of batch) {
+        if (!el?.frame) continue;
+        const key = frameKey(el);
+        if (seen.has(key)) continue;
+        // hit-testing has slop; only keep elements whose center actually sits in the bar
+        const cx = el.frame.x + el.frame.width / 2;
+        const cy = el.frame.y + el.frame.height / 2;
+        if (cx < bar.frame.x || cx > bar.frame.x + bar.frame.width || cy < bar.frame.y || cy > bar.frame.y + bar.frame.height) continue;
+        seen.add(key);
+        el.custom_actions ??= [];
+        kids.push(el);
+      }
+    }
+    if (kids.length) {
+      kids.sort((a, b) => a.frame.x - b.frame.x);
+      bar.children = kids;
+      added = true;
+    }
+  }
+  return added;
 }
 
 export function snapshotIsDegenerate(snap: Snapshot): boolean {
