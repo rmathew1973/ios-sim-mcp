@@ -53,6 +53,7 @@ Dylib is iOS-Simulator-flavored (`LC_BUILD_VERSION` platform 7, iOS 14+). Build:
 - **Degenerate AX tree race**: for ~1s after `launch`, `describe-all --nested` returns just `[{role: "AXApplication", children: []}]`. Hash is stable so naive `await_quiescent` returns instantly with an empty tree. Fixed two ways: (1) `captureSnapshot` retries until non-degenerate, (2) `await_quiescent` resets stability timer if it sees a degenerate tree.
 - **Scroll direction is reader-perspective** (`down` = see more below = finger drags up), not finger-perspective. Default 0.4s duration prevents iOS from interpreting the gesture's release point as a tap.
 - **Snapshot is invalidated on every tap/swipe/type/launch/key/button.** `find` and `resolveTarget` will fall back to "no snapshot, call snapshot first" rather than acting on a stale tree.
+- **iOS 26 collapsed SwiftUI nav bars**: a nav bar whose toolbar has trailing/principal items comes back from `describe-all` as a single **childless** AXGroup (leading-only bars are fine) — the buttons vanish from the tree but `describe-point` still resolves them. `captureSnapshot` detects childless top-bar-shaped groups and backfills their children via parallel describe-point probes (`backfillCollapsedBars` in snapshot.ts, ~500ms extra, only on affected screens; skipped on the `allowDegenerate` polling path used by `await_quiescent`). Regression test: [test/navbar_backfill.ts](test/navbar_backfill.ts) (needs Boxely installed).
 
 ## Tools
 
