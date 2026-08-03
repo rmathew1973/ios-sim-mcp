@@ -63,8 +63,33 @@ bun install
 Then register:
 
 ```bash
-claude mcp add -s user ios-sim -- bun run "$(pwd)/src/server.ts"
+# Prefer the absolute bun path — clients with a minimal PATH fail on bare `bun`:
+claude mcp add -s user ios-sim -- "$HOME/.bun/bin/bun" run "$(pwd)/src/server.ts"
 ```
+
+### Register with Grok (CLI / Desktop)
+
+Grok MCP spawn PATH is often just `/usr/bin:/bin`. Bare `bun` fails with:
+
+`Failed to spawn MCP server 'ios-sim': No such file or directory (os error 2)`
+
+Use the absolute bun binary in `~/.grok/config.toml`:
+
+```toml
+[mcp_servers.ios-sim]
+command = "/Users/YOU/.bun/bin/bun"
+args = ["run", "/Users/YOU/Projects/ios-sim-mcp/src/server.ts"]
+enabled = true
+startup_timeout_sec = 60
+```
+
+Or:
+
+```bash
+grok mcp add ios-sim -- "$HOME/.bun/bin/bun" run "$HOME/Projects/ios-sim-mcp/src/server.ts"
+```
+
+Restart the Grok session after changing MCP config. Verify: `grok mcp list` should show `ios-sim` connected (not failed).
 
 ### Register with Claude Desktop
 
